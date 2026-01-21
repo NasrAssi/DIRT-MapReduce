@@ -84,27 +84,17 @@ public class Step1_ExtractTriples {
                         root = token;
                         break;
                     }
-                }
-                
-                if (root == null) {
-                    return; // No root found
-                }
-                
+                }                
                 // ========== 4. Validate root is a verb and not auxiliary ==========
-                if (!Constants.isVerb(root.pos)) {
-                    return; // Root must be a verb
-                }
-                
-                if (Constants.isAuxiliaryVerb(root.word)) {
-                    return; // Skip auxiliary verbs
+
+                if (root == null || !Constants.isVerb(root.pos) || Constants.isAuxiliaryVerb(root.word)) {
+                    return;
                 }
                 
                 // ========== 5. Find noun slots ==========
                 List<Token> nounSlots = new ArrayList<>();
-                for (Token token : tokens) {
-                    if (token == root) continue;
-                    
-                    if (Constants.isNoun(token.pos)) {
+                for (Token token : tokens) {                    
+                    if (token != root && Constants.isNoun(token.pos)) {
                         // Check if connected to root directly
                         if (token.headIndex == root.index) {
                             // IMPORTANT: Only accept valid slot relations!

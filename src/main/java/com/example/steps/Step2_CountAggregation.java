@@ -6,29 +6,34 @@ import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Mapper;
 import org.apache.hadoop.mapreduce.Reducer;
+import org.apache.hadoop.mapreduce.lib.output.MultipleOutputs;
 
 import com.example.utils.Constants;
 
 /**
- * Step 2: Count Aggregation for MI Calculation
+ * Step 2: Count Aggregation for MI Calculation (Combined Single Job)
  * 
- * This step computes three types of aggregated counts:
- *   - Job 2A: |p, slot, *|  → sum over all words for each path-slot
- *   - Job 2B: |*, slot, w|  → sum over all paths for each slot-word
- *   - Job 2C: |*, *, *|     → grand total of all counts
+ * This step computes three types of aggregated counts in ONE job:
+ *   - pathSlot: |p, slot, *|  → sum over all words for each path-slot
+ *   - slotWord: |*, slot, w|  → sum over all paths for each slot-word
+ *   - total:    |*, *, *|     → grand total of all counts
  * 
  * Input format (from Step1):
  *   path<TAB>slot<TAB>word<TAB>count
+ * 
+ * Output files:
+ *   - pathSlot-r-00000: path<TAB>slot<TAB>count
+ *   - slotWord-r-00000: slot<TAB>word<TAB>count
+ *   - total-r-00000:    TOTAL<TAB>count
  * 
  * These counts are used in the MI formula:
  *   mi(p, slot, w) = log( (|p,slot,w| * |*,*,*|) / (|p,slot,*| * |*,slot,w|) )
  */
 public class Step2_CountAggregation {
 
-    // ==================== JOB 2A: Compute |p, slot, *| ====================
-    // Sum counts for each (path, slot) pair across all words
+    // ==================== COMBINED MAPPER ====================
     
-    public static class MapperPathSlot extends Mapper<LongWritable, Text, Text, LongWritable> {
+    public static class CombinedMapper extends Mapper<LongWritable, Text, Text, LongWritable> {
         
         private Text outputKey = new Text();
         private LongWritable outputValue = new LongWritable();
@@ -46,27 +51,38 @@ public class Step2_CountAggregation {
                 // Input format: path<TAB>slot<TAB>word<TAB>count
                 String[] parts = line.split(Constants.TAB);
                 if (parts.length < 4) {
-                    context.getCounter("DIRT_STEP2A", "INVALID_LINES").increment(1);
+                    context.getCounter("DIRT_STEP2", "INVALID_LINES").increment(1);
                     return;
                 }
                 
                 String path = parts[0];
                 String slot = parts[1];
-                // String word = parts[2];  // Not needed for this aggregation
+                String word = parts[2];
                 long count = Long.parseLong(parts[3].trim());
                 
-                // Emit: (path<TAB>slot) → count
-                outputKey.set(path + Constants.TAB + slot);
                 outputValue.set(count);
+                
+                // Emit for pathSlot: key = "A:" + path + TAB + slot
+                outputKey.set("A:" + path + Constants.TAB + slot);
                 context.write(outputKey, outputValue);
                 
-            } catch (Exception e) {
-                context.getCounter("DIRT_STEP2A", "PARSE_ERRORS").increment(1);
+                // Emit for slotWord: key = "B:" + slot + TAB + word
+                outputKey.set("B:" + slot + Constants.TAB + word);
+                context.write(outputKey, outputValue);
+                
+                // Emit for total: key = "C:TOTAL"
+                outputKey.set("C:TOTAL");
+                context.write(outputKey, outputValue);
+                
+            } catch (NumberFormatException e) {
+                context.getCounter("DIRT_STEP2", "PARSE_ERRORS").increment(1);
             }
         }
     }
+
+    // ==================== COMBINED COMBINER ====================
     
-    public static class ReducerPathSlot extends Reducer<Text, LongWritable, Text, LongWritable> {
+    public static class CombinedCombiner extends Reducer<Text, LongWritable, Text, LongWritable> {
         
         private LongWritable outputValue = new LongWritable();
         
@@ -74,139 +90,64 @@ public class Step2_CountAggregation {
         public void reduce(Text key, Iterable<LongWritable> values, Context context) 
                 throws IOException, InterruptedException {
             
-            // Sum all counts for this (path, slot) pair
             long sum = 0;
-            for (LongWritable value : values) {
-                sum += value.get();
+            for (LongWritable val : values) {
+                sum += val.get();
             }
             
-            // Emit: (path<TAB>slot) → total_count
             outputValue.set(sum);
             context.write(key, outputValue);
         }
     }
+
+    // ==================== COMBINED REDUCER ====================
     
-    // ==================== JOB 2B: Compute |*, slot, w| ====================
-    // Sum counts for each (slot, word) pair across all paths
-    
-    public static class MapperSlotWord extends Mapper<LongWritable, Text, Text, LongWritable> {
+    public static class CombinedReducer extends Reducer<Text, LongWritable, Text, LongWritable> {
         
+        private MultipleOutputs<Text, LongWritable> multipleOutputs;
         private Text outputKey = new Text();
         private LongWritable outputValue = new LongWritable();
         
         @Override
-        public void map(LongWritable key, Text value, Context context) 
-                throws IOException, InterruptedException {
-            
-            String line = value.toString();
-            if (line == null || line.isEmpty()) {
-                return;
-            }
-            
-            try {
-                // Input format: path<TAB>slot<TAB>word<TAB>count
-                String[] parts = line.split(Constants.TAB);
-                if (parts.length < 4) {
-                    context.getCounter("DIRT_STEP2B", "INVALID_LINES").increment(1);
-                    return;
-                }
-                
-                // String path = parts[0];  // Not needed for this aggregation
-                String slot = parts[1];
-                String word = parts[2];
-                long count = Long.parseLong(parts[3].trim());
-                
-                // Emit: (slot<TAB>word) → count
-                outputKey.set(slot + Constants.TAB + word);
-                outputValue.set(count);
-                context.write(outputKey, outputValue);
-                
-            } catch (Exception e) {
-                context.getCounter("DIRT_STEP2B", "PARSE_ERRORS").increment(1);
-            }
+        protected void setup(Context context) throws IOException, InterruptedException {
+            multipleOutputs = new MultipleOutputs<>(context);
         }
-    }
-    
-    public static class ReducerSlotWord extends Reducer<Text, LongWritable, Text, LongWritable> {
-        
-        private LongWritable outputValue = new LongWritable();
         
         @Override
         public void reduce(Text key, Iterable<LongWritable> values, Context context) 
                 throws IOException, InterruptedException {
             
-            // Sum all counts for this (slot, word) pair
+            // Sum all counts
             long sum = 0;
-            for (LongWritable value : values) {
-                sum += value.get();
+            for (LongWritable val : values) {
+                sum += val.get();
             }
             
-            // Emit: (slot<TAB>word) → total_count
+            String keyStr = key.toString();
+            String actualKey = keyStr.substring(2);  // Remove "A:", "B:", or "C:" prefix
+            
+            outputKey.set(actualKey);
             outputValue.set(sum);
-            context.write(key, outputValue);
+            
+            if (keyStr.startsWith("A:")) {
+                // pathSlot output: path<TAB>slot<TAB>count
+                multipleOutputs.write("pathSlot", outputKey, outputValue);
+                context.getCounter("DIRT_STEP2", "PATH_SLOT_ENTRIES").increment(1);
+            } else if (keyStr.startsWith("B:")) {
+                // slotWord output: slot<TAB>word<TAB>count
+                multipleOutputs.write("slotWord", outputKey, outputValue);
+                context.getCounter("DIRT_STEP2", "SLOT_WORD_ENTRIES").increment(1);
+            } else if (keyStr.startsWith("C:")) {
+                // total output: TOTAL<TAB>count
+                multipleOutputs.write("total", outputKey, outputValue);
+                context.getCounter("DIRT_STEP2", "TOTAL_ENTRY").increment(1);
+            }
         }
-    }
-    
-    // ==================== JOB 2C: Compute |*, *, *| ====================
-    // Sum all counts to get the grand total
-    
-    public static class MapperTotal extends Mapper<LongWritable, Text, Text, LongWritable> {
-        
-        private Text outputKey = new Text(Constants.TOTAL_COUNT_KEY);
-        private LongWritable outputValue = new LongWritable();
         
         @Override
-        public void map(LongWritable key, Text value, Context context) 
-                throws IOException, InterruptedException {
-            
-            String line = value.toString();
-            if (line == null || line.isEmpty()) {
-                return;
-            }
-            
-            try {
-                // Input format: path<TAB>slot<TAB>word<TAB>count
-                String[] parts = line.split(Constants.TAB);
-                if (parts.length < 4) {
-                    context.getCounter("DIRT_STEP2C", "INVALID_LINES").increment(1);
-                    return;
-                }
-                
-                long count = Long.parseLong(parts[3].trim());
-                
-                // Emit: ("TOTAL") → count
-                // All mappers emit to the same key so they aggregate in one reducer
-                outputValue.set(count);
-                context.write(outputKey, outputValue);
-                
-            } catch (Exception e) {
-                context.getCounter("DIRT_STEP2C", "PARSE_ERRORS").increment(1);
-            }
+        protected void cleanup(Context context) throws IOException, InterruptedException {
+            // CRITICAL: Must close MultipleOutputs or data will be lost!
+            multipleOutputs.close();
         }
     }
-    
-    public static class ReducerTotal extends Reducer<Text, LongWritable, Text, LongWritable> {
-        
-        private LongWritable outputValue = new LongWritable();
-        
-        @Override
-        public void reduce(Text key, Iterable<LongWritable> values, Context context) 
-                throws IOException, InterruptedException {
-            
-            // Sum ALL counts to get grand total
-            long sum = 0;
-            for (LongWritable value : values) {
-                sum += value.get();
-            }
-            
-            // Emit: ("TOTAL") → grand_total
-            outputValue.set(sum);
-            context.write(key, outputValue);
-        }
-    }
-    
-    // ==================== COMBINER (Optional - for efficiency) ====================
-    // Since all operations are summation, we can use reducer as combiner
-    // This is already done in MainDriver.java:
-    //   job.setCombinerClass(ReducerPathSlot.class);  // etc.
 }
