@@ -2,7 +2,7 @@
 
 ## Distributed Systems Programming - Assignment 3
 
-**Authors:** Naser[325707180] & Wesam[213305741]  
+**Authors:** Naser & Wesam 
 
 ---
 
