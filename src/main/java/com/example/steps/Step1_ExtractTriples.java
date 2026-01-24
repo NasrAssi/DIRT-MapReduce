@@ -4,189 +4,224 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.Mapper;
 import org.apache.hadoop.mapreduce.Reducer;
+import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
+import org.apache.hadoop.mapreduce.lib.input.TextInputFormat;
+import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
+import org.apache.hadoop.mapreduce.lib.output.TextOutputFormat;
 
 import com.example.utils.Constants;
 import com.example.utils.Stemmer;
 
 /**
- * Step 1: Extract Triples from Biarcs
+ * Step 1: Extract (path, slot, word) triples from biarc data
  * 
- * Input:  Biarc lines from Google Syntactic N-Grams
- * Output: (path, slot, word) → count
- * 
- * Biarc format:
+ * Input Format (Biarcs from Google Syntactic N-Grams):
  *   head_word<TAB>syntactic-ngram<TAB>total_count<TAB>counts_by_year
  * 
- * Token format:
- *   word/POS/dep-label/head-index
+ * Token Format:
+ *   word/POS/depLabel/headIndex
+ * 
+ * Output Format:
+ *   path<TAB>slot<TAB>word<TAB>count
+ * 
+ * Path Format:
+ *   stemmedVerb:slotXRelation:slotYRelation
+ *   Example: "solv:nsubj:dobj" for "X solves Y"
+ *   Example: "die:nsubj:prep_of" for "X dies of Y"
+ * 
+ * Biarc Structure:
+ *   - Exactly 2 arcs (3 tokens)
+ *   - One verb (root) + two dependents
+ *   - Results in exactly ONE path per valid biarc
+ * 
+ * Constraints:
+ *   - Root must be a verb (VB, VBD, VBG, VBN, VBP, VBZ)
+ *   - Root must NOT be an auxiliary verb
+ *   - Slot fillers must be nouns (NN, NNS, NNP, NNPS)
+ *   - SlotX = subject side, SlotY = object side
+ *   - Prepositions are included in dependency relations (prep_X)
  */
 public class Step1_ExtractTriples {
 
     // ==================== MAPPER ====================
     
     public static class TripleMapper extends Mapper<LongWritable, Text, Text, LongWritable> {
-        
-        private Text outputKey = new Text();
-        private LongWritable outputValue = new LongWritable();
-        
+
+        private Text outKey = new Text();
+        private LongWritable outValue = new LongWritable();
+
         @Override
-        public void map(LongWritable key, Text value, Context context) 
+        protected void map(LongWritable key, Text value, Context context)
                 throws IOException, InterruptedException {
-            
-            String line = value.toString();
-            if (line == null || line.isEmpty()) {
+
+            String line = value.toString().trim();
+            if (line.isEmpty()) {
                 return;
             }
-            
-            try {
-                // ========== 1. Parse biarc line ==========
-                String[] parts = line.split(Constants.TAB);
-                if (parts.length < 3) {
-                    return; // Invalid line
-                }
-                
-                // parts[0] = head_word (we don't need this)
-                // parts[1] = syntactic-ngram
-                // parts[2] = total_count
-                // parts[3+] = counts_by_year (we don't need this)
-                
-                String syntacticNgram = parts[1];
-                long count;
-                try {
-                    count = Long.parseLong(parts[2].trim());
-                } catch (NumberFormatException e) {
-                    return; // Invalid count
-                }
-                
-                // ========== 2. Parse tokens ==========
-                String[] tokenStrings = syntacticNgram.split(Constants.SPACE);
-                List<Token> tokens = new ArrayList<>();
-                
-                for (int i = 0; i < tokenStrings.length; i++) {
-                    Token token = parseToken(tokenStrings[i], i + 1); // 1-indexed
-                    if (token != null) {
-                        tokens.add(token);
-                    }
-                }
-                
-                if (tokens.size() < 2) {
-                    return; // Need at least 2 tokens for a path
-                }
-                
-                // ========== 3. Find the root (head-index = 0) ==========
-                Token root = null;
-                for (Token token : tokens) {
-                    if (token.headIndex == 0) {
-                        root = token;
-                        break;
-                    }
-                }                
-                // ========== 4. Validate root is a verb and not auxiliary ==========
 
-                if (root == null || !Constants.isVerb(root.pos) || Constants.isAuxiliaryVerb(root.word)) {
-                    return;
+            String[] fields = line.split(Constants.TAB);
+            if (fields.length < 3) {
+                context.getCounter("DIRT", "INVALID_LINE_FORMAT").increment(1);
+                return;
+            }
+
+            // Parse the count
+            long count;
+            try {
+                count = Long.parseLong(fields[2].trim());
+            } catch (NumberFormatException e) {
+                context.getCounter("DIRT", "INVALID_COUNT").increment(1);
+                return;
+            }
+
+            // Parse the syntactic n-gram
+            String syntacticNgram = fields[1];
+            String[] tokenStrings = syntacticNgram.split(Constants.SPACE);
+            
+            List<Token> tokens = new ArrayList<>();
+            for (String tokenStr : tokenStrings) {
+                Token token = parseToken(tokenStr);
+                if (token != null) {
+                    token.index = tokens.size();  // 0-indexed
+                    tokens.add(token);
                 }
-                
-                // ========== 5. Find noun slots ==========
-                List<Token> nounSlots = new ArrayList<>();
-                for (Token token : tokens) {                    
-                    if (token != root && Constants.isNoun(token.pos)) {
-                        // Check if connected to root directly
-                        if (token.headIndex == root.index) {
-                            // IMPORTANT: Only accept valid slot relations!
-                            if (isValidSlotRelation(token.depLabel)) {
-                                nounSlots.add(token);
-                            }
-                        } else {
-                            // Check if connected through a preposition
-                            Token head = findTokenByIndex(tokens, token.headIndex);
-                            if (head != null && Constants.isPreposition(head.pos) && head.headIndex == root.index) {
-                                token.throughPrep = head.word;
-                                token.depLabel = "prep_" + token.depLabel;  // Changed to "prep_pobj" format
-                                nounSlots.add(token);
+            }
+
+            if (tokens.size() < 2) {
+                context.getCounter("DIRT", "TOO_FEW_TOKENS").increment(1);
+                return;
+            }
+
+            // Find root verb (headIndex = 0 means it's the root)
+            Token rootVerb = null;
+            for (Token token : tokens) {
+                if (token.headIndex == 0 && Constants.isVerb(token.pos)) {
+                    rootVerb = token;
+                    break;
+                }
+            }
+
+            if (rootVerb == null) {
+                context.getCounter("DIRT", "NO_ROOT_VERB").increment(1);
+                return;
+            }
+
+            // Skip auxiliary verbs
+            if (Constants.isAuxiliaryVerb(rootVerb.word)) {
+                context.getCounter("DIRT", "AUXILIARY_VERB_SKIPPED").increment(1);
+                return;
+            }
+
+            // Find noun slots connected to the verb
+            SlotFiller slotX = null;
+            SlotFiller slotY = null;
+
+            for (Token token : tokens) {
+                if (!Constants.isNoun(token.pos)) {
+                    continue;
+                }
+
+                // Check direct connection to verb (headIndex is 1-indexed)
+                if (token.headIndex == rootVerb.index + 1) {
+                    String slotType = getSlotType(token.depLabel);
+                    if (slotType != null) {
+                        SlotFiller sf = new SlotFiller(slotType, token.depLabel, token.word);
+                        if (slotType.equals(Constants.SLOT_X) && slotX == null) {
+                            slotX = sf;
+                        } else if (slotType.equals(Constants.SLOT_Y) && slotY == null) {
+                            slotY = sf;
+                        }
+                    }
+                }
+                // Check connection via preposition (noun -> prep -> verb)
+                else {
+                    Token head = getTokenByPosition(tokens, token.headIndex);
+                    if (head != null && Constants.isPreposition(head.pos)) {
+                        // Check if preposition connects to verb
+                        if (head.headIndex == rootVerb.index + 1) {
+                            // Create relation like "prep_from" or "prep_to"
+                            String prepWord = head.word.toLowerCase();
+                            String relation = "prep_" + prepWord;
+                            // Prepositional objects are SlotY
+                            if (slotY == null) {
+                                slotY = new SlotFiller(Constants.SLOT_Y, relation, token.word);
                             }
                         }
                     }
                 }
-                
-                // ========== 6. Need exactly 2 noun slots ==========
-                if (nounSlots.size() != 2) {
-                    return; // Need exactly 2 nouns for SlotX and SlotY
-                }
-                
-                // ========== 7. Determine SlotX and SlotY ==========
-                // SlotX is typically the subject, SlotY is the object/complement
-                Token slotX = null;
-                Token slotY = null;
-                
-                for (Token noun : nounSlots) {
-                    if (isSubjectRelation(noun.depLabel)) {
-                        slotX = noun;
-                    } else {
-                        slotY = noun;
-                    }
-                }
-                
-                // If no clear subject/object distinction, assign by order
-                if (slotX == null || slotY == null) {
-                    slotX = nounSlots.get(0);
-                    slotY = nounSlots.get(1);
-                }
-                
-                // ========== 8. Build path string ==========
-                String stemmedVerb = Stemmer.stemWord(root.word);
-                if (stemmedVerb == null || stemmedVerb.isEmpty()) {
-                    context.getCounter("DIRT", "EMPTY_VERB").increment(1);
-                    return;
-                }
-                String path = buildPath(stemmedVerb, slotX.depLabel, slotY.depLabel);
-                
-                // ========== 9. Stem the noun slot fillers ==========
-                String stemmedSlotX = Stemmer.stemWord(slotX.word);
-                String stemmedSlotY = Stemmer.stemWord(slotY.word);
-                
-                // ========== 10. Emit triples ==========
-                // Emit (path, SlotX, word) → count
-                outputKey.set(path + Constants.TAB + Constants.SLOT_X + Constants.TAB + stemmedSlotX);
-                outputValue.set(count);
-                context.write(outputKey, outputValue);
-                
-                // Emit (path, SlotY, word) → count
-                outputKey.set(path + Constants.TAB + Constants.SLOT_Y + Constants.TAB + stemmedSlotY);
-                outputValue.set(count);
-                context.write(outputKey, outputValue);
-                
-            } catch (Exception e) {
-                // Log and skip malformed lines
-                context.getCounter("DIRT", "PARSE_ERRORS").increment(1);
             }
+
+            // Need both SlotX and SlotY
+            if (slotX == null || slotY == null) {
+                context.getCounter("DIRT", "INCOMPLETE_SLOTS").increment(1);
+                return;
+            }
+
+            // Stem the verb
+            String stemmedVerb = Stemmer.stemWord(rootVerb.word);
+            if (stemmedVerb == null || stemmedVerb.isEmpty()) {
+                context.getCounter("DIRT", "EMPTY_STEMMED_VERB").increment(1);
+                return;
+            }
+
+            // Stem the slot filler words
+            String stemmedWordX = Stemmer.stemWord(slotX.word);
+            String stemmedWordY = Stemmer.stemWord(slotY.word);
+
+            if (stemmedWordX == null || stemmedWordX.isEmpty() ||
+                stemmedWordY == null || stemmedWordY.isEmpty()) {
+                context.getCounter("DIRT", "EMPTY_STEMMED_WORD").increment(1);
+                return;
+            }
+
+            // Skip if both slots have the same word (not useful for inference)
+            if (stemmedWordX.equals(stemmedWordY)) {
+                context.getCounter("DIRT", "SAME_WORD_BOTH_SLOTS").increment(1);
+                return;
+            }
+
+            // Build path: stemmedVerb:slotXRelation:slotYRelation
+            String path = stemmedVerb + Constants.COLON + slotX.relation + Constants.COLON + slotY.relation;
+
+            outValue.set(count);
+
+            // Emit SlotX triple
+            outKey.set(path + Constants.TAB + Constants.SLOT_X + Constants.TAB + stemmedWordX);
+            context.write(outKey, outValue);
+
+            // Emit SlotY triple
+            outKey.set(path + Constants.TAB + Constants.SLOT_Y + Constants.TAB + stemmedWordY);
+            context.write(outKey, outValue);
+
+            context.getCounter("DIRT", "TRIPLES_EMITTED").increment(2);
         }
-        
+
         /**
-         * Parse a token string into a Token object
-         * Format: word/POS/dep-label/head-index
+         * Parse a token string: word/POS/depLabel/headIndex
          */
-        private Token parseToken(String tokenStr, int index) {
-            String[] parts = tokenStr.split("/");
+        private Token parseToken(String tokenStr) {
+            String[] parts = tokenStr.split(Constants.SLASH);
             if (parts.length < 4) {
                 return null;
             }
-            
+
             Token token = new Token();
             token.word = parts[0].toLowerCase();
             
-            // ADD THIS CHECK!
+            // Skip empty words
             if (token.word.isEmpty()) {
-                return null;  // Skip tokens with empty words
+                return null;
             }
             
             token.pos = parts[1];
             token.depLabel = parts[2];
-            token.index = index;
             
             try {
                 token.headIndex = Integer.parseInt(parts[3]);
@@ -196,88 +231,109 @@ public class Step1_ExtractTriples {
             
             return token;
         }
-        
+
         /**
-         * Find a token by its index
+         * Get token by 1-based position (as used in headIndex)
          */
-        private Token findTokenByIndex(List<Token> tokens, int index) {
-            for (Token token : tokens) {
-                if (token.index == index) {
-                    return token;
-                }
+        private Token getTokenByPosition(List<Token> tokens, int position) {
+            int index = position - 1;  // Convert to 0-based
+            if (index >= 0 && index < tokens.size()) {
+                return tokens.get(index);
             }
             return null;
         }
-        
-        /**
-         * Check if a dependency relation indicates a subject
-         */
-        private boolean isSubjectRelation(String depLabel) {
-            return depLabel.equals("nsubj") || 
-                   depLabel.equals("nsubjpass") || 
-                   depLabel.equals("csubj") ||
-                   depLabel.equals("csubjpass") ||
-                   depLabel.equals("subj");
-        }
-        
-        /**
-         * Build the path string
-         * Format: verb:slotX_relation:slotY_relation
-         * Example: "solv:nsubj:dobj" for "X solves Y"
-         * Example: "die:nsubj:prep_pobj:of" for "X dies of Y"
-         */
-        private String buildPath(String stemmedVerb, String slotXRelation, String slotYRelation) {
-            return stemmedVerb + Constants.COLON + slotXRelation + Constants.COLON + slotYRelation;
-        }
-        
-        /**
-         * Inner class to represent a token
-         */
-        private static class Token {
-            String word;
-            String pos;
-            String depLabel;
-            int index;      // 1-indexed position in the ngram
-            int headIndex;  // 0 = root, otherwise points to head token
-            String throughPrep = null; // If connected through a preposition
-        }
 
-        private static boolean isValidSlotRelation(String depLabel) {
-            // Subject relations
-            if (depLabel.equals("nsubj") || depLabel.equals("nsubjpass") || 
-                depLabel.equals("csubj") || depLabel.equals("csubjpass")) {
-                return true;
+        /**
+         * Determine slot type from dependency relation
+         */
+        private String getSlotType(String depLabel) {
+            if (Constants.isSubjectRelation(depLabel)) {
+                return Constants.SLOT_X;
             }
-            // Object relations
-            if (depLabel.equals("dobj") || depLabel.equals("iobj") || depLabel.equals("pobj")) {
-                return true;
+            if (Constants.isObjectRelation(depLabel)) {
+                return Constants.SLOT_Y;
             }
-            // Preposition + object (already combined like "prep_pobj")
-            if (depLabel.startsWith("prep_")) {
-                return true;
-            }
-            return false;
+            return null;
         }
     }
-    
-    // ==================== REDUCER ====================
-    
-    public static class TripleReducer extends Reducer<Text, LongWritable, Text, LongWritable> {
-        
-        private LongWritable outputValue = new LongWritable();
-        
+
+    // ==================== INNER CLASSES ====================
+
+    /**
+     * Represents a parsed token from the biarc
+     */
+    static class Token {
+        String word;
+        String pos;
+        String depLabel;
+        int headIndex;  // 1-indexed (0 = root)
+        int index;      // 0-indexed position in token list
+    }
+
+    /**
+     * Represents a slot filler (noun that fills SlotX or SlotY)
+     */
+    static class SlotFiller {
+        String slotType;   // "SlotX" or "SlotY"
+        String relation;   // Dependency relation (e.g., "nsubj", "dobj", "prep_from")
+        String word;       // The actual word
+
+        SlotFiller(String slotType, String relation, String word) {
+            this.slotType = slotType;
+            this.relation = relation;
+            this.word = word;
+        }
+    }
+
+    // ==================== COMBINER & REDUCER ====================
+
+    /**
+     * Sum counts for identical triples
+     */
+    public static class SumReducer extends Reducer<Text, LongWritable, Text, LongWritable> {
+
+        private LongWritable result = new LongWritable();
+
         @Override
-        public void reduce(Text key, Iterable<LongWritable> values, Context context) 
+        protected void reduce(Text key, Iterable<LongWritable> values, Context context)
                 throws IOException, InterruptedException {
             
-            // Sum all counts for the same triple
             long sum = 0;
-            for (LongWritable value : values) {
-                sum += value.get();
+            for (LongWritable val : values) {
+                sum += val.get();
             }
             
-            outputValue.set(sum);
-            context.write(key, outputValue);
+            result.set(sum);
+            context.write(key, result);
         }
+    }
+
+    // ==================== JOB CONFIGURATION ====================
+
+    /**
+     * Create and configure the Step 1 job
+     */
+    public static Job createJob(Configuration conf, String input, String output) throws Exception {
+        Job job = Job.getInstance(conf, "DIRT Step 1 - Extract Triples");
+
+        job.setJarByClass(Step1_ExtractTriples.class);
+        
+        job.setMapperClass(TripleMapper.class);
+        job.setCombinerClass(SumReducer.class);
+        job.setReducerClass(SumReducer.class);
+
+        job.setOutputKeyClass(Text.class);
+        job.setOutputValueClass(LongWritable.class);
+
+        job.setInputFormatClass(TextInputFormat.class);
+        job.setOutputFormatClass(TextOutputFormat.class);
+
+        // Handle comma-separated input paths
+        for (String path : input.split(Constants.COMMA)) {
+            FileInputFormat.addInputPath(job, new Path(path.trim()));
+        }
+        FileOutputFormat.setOutputPath(job, new Path(output));
+
+        return job;
     }
 }

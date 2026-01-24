@@ -1,7 +1,9 @@
 C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\MainDriver.java
 C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step1_ExtractTriples.java
-C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step2_CountAggregation.java
-C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step3_ComputeMI.java
+C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step2_AggregateCounts.java
+C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step3A_JoinPathSlot.java
+C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step3B_JoinSlotWordAndComputeMI.java
+C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step3C_AggregateFeatures.java
 C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\steps\Step4_ComputeSimilarity.java
 C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\utils\Constants.java
 C:\Users\naser\Desktop\study\DSP\DSP3\src\main\java\com\example\utils\Stemmer.java

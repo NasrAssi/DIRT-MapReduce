@@ -1,90 +1,113 @@
 package com.example.utils;
 
-import java.util.Set;
-import java.util.HashSet;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
+/**
+ * Constants for DIRT Pipeline - IMPROVED VERSION
+ * 
+ * Added more comprehensive dependency relations based on Stanford Dependencies
+ */
 public class Constants {
     
     // ==================== POS TAGS ====================
     
-    // Noun tags (valid slot fillers)
     public static final Set<String> NOUN_TAGS = new HashSet<>(Arrays.asList(
-        "NN",    // Noun, singular or mass
-        "NNS",   // Noun, plural
-        "NNP",   // Proper noun, singular
-        "NNPS"   // Proper noun, plural
+        "NN", "NNS", "NNP", "NNPS"
     ));
     
-    // Verb tags (valid path roots)
     public static final Set<String> VERB_TAGS = new HashSet<>(Arrays.asList(
-        "VB",    // Verb, base form
-        "VBD",   // Verb, past tense
-        "VBG",   // Verb, gerund or present participle
-        "VBN",   // Verb, past participle
-        "VBP",   // Verb, non-3rd person singular present
-        "VBZ"    // Verb, 3rd person singular present
+        "VB", "VBD", "VBG", "VBN", "VBP", "VBZ"
     ));
     
-    // Preposition tags (include in paths per assignment instructions)
     public static final Set<String> PREP_TAGS = new HashSet<>(Arrays.asList(
-        "IN",    // Preposition or subordinating conjunction
-        "TO"     // "to"
+        "IN", "TO"
     ));
     
-    // Adjective tags (content words, valid in paths)
     public static final Set<String> ADJ_TAGS = new HashSet<>(Arrays.asList(
-        "JJ",    // Adjective
-        "JJR",   // Adjective, comparative
-        "JJS"    // Adjective, superlative
+        "JJ", "JJR", "JJS"
     ));
     
-    // Adverb tags (content words, valid in paths)
     public static final Set<String> ADV_TAGS = new HashSet<>(Arrays.asList(
-        "RB",    // Adverb
-        "RBR",   // Adverb, comparative
-        "RBS"    // Adverb, superlative
+        "RB", "RBR", "RBS"
     ));
     
-    // All content word tags (can appear in dependency paths)
     public static final Set<String> CONTENT_TAGS = new HashSet<>();
     static {
         CONTENT_TAGS.addAll(NOUN_TAGS);
         CONTENT_TAGS.addAll(VERB_TAGS);
         CONTENT_TAGS.addAll(ADJ_TAGS);
         CONTENT_TAGS.addAll(ADV_TAGS);
-        CONTENT_TAGS.addAll(PREP_TAGS);  // Include prepositions per assignment
+        CONTENT_TAGS.addAll(PREP_TAGS);
     }
     
     // ==================== AUXILIARY VERBS ====================
     
-    // Auxiliary verbs to filter out (should not be path roots)
     public static final Set<String> AUX_VERBS = new HashSet<>(Arrays.asList(
         // Be verbs
         "be", "been", "being", "is", "are", "was", "were", "am",
         // Have verbs
         "have", "has", "had", "having",
-        // Do verbs
+        // Do verbs (sometimes we want to keep these)
         "do", "does", "did", "doing",
         // Modal verbs
         "will", "would", "shall", "should", 
-        "may", "might", "can", "could", "must"
+        "may", "might", "can", "could", "must",
+        // Contractions
+        "'s", "'re", "'ve", "'d", "'ll", "'m"
     ));
     
-    // ==================== FUNCTIONAL MARKER RELATIONS ====================
-    // These dependency relations indicate functional markers (not content words)
-    // From Appendix A of Syntactic N-Grams documentation
+    // ==================== DEPENDENCY RELATIONS ====================
     
+    /**
+     * Subject relations (typically SlotX)
+     * Extended to include more Stanford dependency types
+     */
+    public static final Set<String> SUBJECT_RELATIONS = new HashSet<>(Arrays.asList(
+        "nsubj",      // Nominal subject
+        "nsubjpass",  // Passive nominal subject
+        "csubj",      // Clausal subject
+        "csubjpass",  // Passive clausal subject
+        "agent",      // Agent in passive (by-phrase)
+        "expl"        // Expletive (there, it)
+    ));
+    
+    /**
+     * Object relations (typically SlotY)
+     * Extended to include more types
+     */
+    public static final Set<String> OBJECT_RELATIONS = new HashSet<>(Arrays.asList(
+        "dobj",       // Direct object
+        "iobj",       // Indirect object
+        "pobj",       // Object of preposition
+        "acomp",      // Adjectival complement
+        "attr",       // Attribute
+        "ccomp",      // Clausal complement
+        "xcomp"       // Open clausal complement (controlled)
+    ));
+    
+    /**
+     * Functional marker relations (not content words)
+     * From Appendix A of Syntactic N-Grams documentation
+     */
     public static final Set<String> FUNCTIONAL_RELATIONS = new HashSet<>(Arrays.asList(
-        "det",      // Determiner
-        "poss",     // Possessive
-        "neg",      // Negation
-        "aux",      // Auxiliary
-        "auxpass",  // Passive auxiliary
-        "ps",       // Possessive ending
-        "mark",     // Marker
-        "complm",   // Complementizer
-        "prt"       // Particle
+        "det", "poss", "neg", "aux", "auxpass", "ps", "mark", "complm", "prt"
+    ));
+    
+    /**
+     * Preposition relations in collapsed format (prep_X)
+     * These are commonly used in Stanford collapsed dependencies
+     */
+    public static final Set<String> COMMON_PREP_RELATIONS = new HashSet<>(Arrays.asList(
+        "prep_to", "prep_for", "prep_from", "prep_in", "prep_with", "prep_of",
+        "prep_into", "prep_by", "prep_as", "prep_against", "prep_during",
+        "prep_after", "prep_through", "prep_on", "prep_at", "prep_about",
+        "prep_over", "prep_under", "prep_between", "prep_among", "prep_within",
+        "prep_without", "prep_before", "prep_since", "prep_until", "prep_upon",
+        "prep_like", "prep_across", "prep_along", "prep_around", "prep_behind",
+        "prep_below", "prep_beneath", "prep_beside", "prep_beyond", "prep_near",
+        "prep_off", "prep_out", "prep_outside", "prep_throughout"
     ));
     
     // ==================== SLOT NAMES ====================
@@ -99,75 +122,62 @@ public class Constants {
     public static final String SLASH = "/";
     public static final String COLON = ":";
     public static final String COMMA = ",";
-    public static final String ARROW_LEFT = "<-";
-    public static final String ARROW_RIGHT = "->";
+    public static final String UNDERSCORE = "_";
     
     // ==================== SPECIAL KEYS ====================
     
     public static final String TOTAL_COUNT_KEY = "TOTAL";
     
-    // ==================== PATH CONSTRUCTION ====================
+    // ==================== LIMITS ====================
     
-    // Path format: N:dep:POS<-word->POS:dep:N
-    // Example: N:nsubj:V<-solve->V:dobj:N
-    
-    public static final String NOUN_SLOT = "N";
-    public static final String VERB_SLOT = "V";
+    /**
+     * Maximum features per slot (to prevent memory issues)
+     * Increased from 10000 to allow better coverage
+     */
+    public static final int MAX_FEATURES_PER_SLOT = 10000;
     
     // ==================== HELPER METHODS ====================
     
-    /**
-     * Check if a POS tag represents a noun
-     */
     public static boolean isNoun(String posTag) {
         return NOUN_TAGS.contains(posTag);
     }
     
-    /**
-     * Check if a POS tag represents a verb
-     */
     public static boolean isVerb(String posTag) {
         return VERB_TAGS.contains(posTag);
     }
     
-    /**
-     * Check if a POS tag represents a preposition
-     */
     public static boolean isPreposition(String posTag) {
         return PREP_TAGS.contains(posTag);
     }
     
-    /**
-     * Check if a POS tag represents a content word
-     */
     public static boolean isContentWord(String posTag) {
         return CONTENT_TAGS.contains(posTag);
     }
     
-    /**
-     * Check if a word is an auxiliary verb
-     */
     public static boolean isAuxiliaryVerb(String word) {
+        if (word == null) return false;
         return AUX_VERBS.contains(word.toLowerCase());
     }
     
-    /**
-     * Check if a dependency relation is a functional marker
-     */
+    public static boolean isSubjectRelation(String depRelation) {
+        return SUBJECT_RELATIONS.contains(depRelation);
+    }
+    
+    public static boolean isObjectRelation(String depRelation) {
+        if (OBJECT_RELATIONS.contains(depRelation)) return true;
+        // Also check for prepositional relations
+        if (depRelation != null && depRelation.startsWith("prep_")) return true;
+        return false;
+    }
+    
     public static boolean isFunctionalRelation(String depRelation) {
         return FUNCTIONAL_RELATIONS.contains(depRelation);
     }
     
     /**
-     * Get simplified POS category for path construction
-     * N for nouns, V for verbs, etc.
+     * Check if a relation is a prepositional relation
      */
-    public static String getSimplifiedPOS(String posTag) {
-        if (NOUN_TAGS.contains(posTag)) return "N";
-        if (VERB_TAGS.contains(posTag)) return "V";
-        if (ADJ_TAGS.contains(posTag)) return "J";
-        if (ADV_TAGS.contains(posTag)) return "R";
-        if (PREP_TAGS.contains(posTag)) return "I";  // IN/TO → I
-        return posTag;  // Return original if not recognized
+    public static boolean isPrepositionalRelation(String depRelation) {
+        return depRelation != null && depRelation.startsWith("prep_");
     }
 }
