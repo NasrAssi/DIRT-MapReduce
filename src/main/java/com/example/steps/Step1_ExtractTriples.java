@@ -21,32 +21,8 @@ import com.example.utils.Stemmer;
 
 /**
  * Step 1: Extract (path, slot, word) triples from biarc data
- * 
- * Input Format (Biarcs from Google Syntactic N-Grams):
- *   head_word<TAB>syntactic-ngram<TAB>total_count<TAB>counts_by_year
- * 
- * Token Format:
- *   word/POS/depLabel/headIndex
- * 
- * Output Format:
- *   path<TAB>slot<TAB>word<TAB>count
- * 
- * Path Format:
- *   stemmedVerb:slotXRelation:slotYRelation
- *   Example: "solv:nsubj:dobj" for "X solves Y"
- *   Example: "die:nsubj:prep_of" for "X dies of Y"
- * 
- * Biarc Structure:
- *   - Exactly 2 arcs (3 tokens)
- *   - One verb (root) + two dependents
- *   - Results in exactly ONE path per valid biarc
- * 
- * Constraints:
- *   - Root must be a verb (VB, VBD, VBG, VBN, VBP, VBZ)
- *   - Root must NOT be an auxiliary verb
- *   - Slot fillers must be nouns (NN, NNS, NNP, NNPS)
- *   - SlotX = subject side, SlotY = object side
- *   - Prepositions are included in dependency relations (prep_X)
+ * * Corrections:
+ * - Added relation normalization (nsubjpass -> nsubj, etc.) to match Step 4 lookups.
  */
 public class Step1_ExtractTriples {
 
@@ -62,9 +38,7 @@ public class Step1_ExtractTriples {
                 throws IOException, InterruptedException {
 
             String line = value.toString().trim();
-            if (line.isEmpty()) {
-                return;
-            }
+            if (line.isEmpty()) return;
 
             String[] fields = line.split(Constants.TAB);
             if (fields.length < 3) {
@@ -132,7 +106,20 @@ public class Step1_ExtractTriples {
                 if (token.headIndex == rootVerb.index + 1) {
                     String slotType = getSlotType(token.depLabel);
                     if (slotType != null) {
-                        SlotFiller sf = new SlotFiller(slotType, token.depLabel, token.word);
+
+                        // Normalize relations so Step 4 can find them
+                        String normalizedRelation = token.depLabel;
+                        
+                        // Force all subjects (nsubjpass, agent, etc.) to "nsubj"
+                        if (Constants.isSubjectRelation(normalizedRelation)) {
+                            normalizedRelation = "nsubj";
+                        }
+                        // Force all direct objects to "dobj"
+                        else if (normalizedRelation.equals("dobj") || normalizedRelation.equals("nsubjpass")) {
+                            normalizedRelation = "dobj";
+                        }
+
+                        SlotFiller sf = new SlotFiller(slotType, normalizedRelation, token.word);
                         if (slotType.equals(Constants.SLOT_X) && slotX == null) {
                             slotX = sf;
                         } else if (slotType.equals(Constants.SLOT_Y) && slotY == null) {
@@ -146,7 +133,6 @@ public class Step1_ExtractTriples {
                     if (head != null && Constants.isPreposition(head.pos)) {
                         // Check if preposition connects to verb
                         if (head.headIndex == rootVerb.index + 1) {
-                            // Create relation like "prep_from" or "prep_to"
                             String prepWord = head.word.toLowerCase();
                             String relation = "prep_" + prepWord;
                             // Prepositional objects are SlotY
@@ -203,38 +189,24 @@ public class Step1_ExtractTriples {
             context.getCounter("DIRT", "TRIPLES_EMITTED").increment(2);
         }
 
-        /**
-         * Parse a token string: word/POS/depLabel/headIndex
-         */
         private Token parseToken(String tokenStr) {
             String[] parts = tokenStr.split(Constants.SLASH);
-            if (parts.length < 4) {
-                return null;
-            }
+            if (parts.length < 4) return null;
 
             Token token = new Token();
             token.word = parts[0].toLowerCase();
-            
-            // Skip empty words
-            if (token.word.isEmpty()) {
-                return null;
-            }
+            if (token.word.isEmpty()) return null;
             
             token.pos = parts[1];
             token.depLabel = parts[2];
-            
             try {
                 token.headIndex = Integer.parseInt(parts[3]);
             } catch (NumberFormatException e) {
                 return null;
             }
-            
             return token;
         }
 
-        /**
-         * Get token by 1-based position (as used in headIndex)
-         */
         private Token getTokenByPosition(List<Token> tokens, int position) {
             int index = position - 1;  // Convert to 0-based
             if (index >= 0 && index < tokens.size()) {
@@ -243,9 +215,6 @@ public class Step1_ExtractTriples {
             return null;
         }
 
-        /**
-         * Determine slot type from dependency relation
-         */
         private String getSlotType(String depLabel) {
             if (Constants.isSubjectRelation(depLabel)) {
                 return Constants.SLOT_X;
@@ -259,9 +228,6 @@ public class Step1_ExtractTriples {
 
     // ==================== INNER CLASSES ====================
 
-    /**
-     * Represents a parsed token from the biarc
-     */
     static class Token {
         String word;
         String pos;
@@ -270,13 +236,10 @@ public class Step1_ExtractTriples {
         int index;      // 0-indexed position in token list
     }
 
-    /**
-     * Represents a slot filler (noun that fills SlotX or SlotY)
-     */
     static class SlotFiller {
-        String slotType;   // "SlotX" or "SlotY"
-        String relation;   // Dependency relation (e.g., "nsubj", "dobj", "prep_from")
-        String word;       // The actual word
+        String slotType;   
+        String relation;   
+        String word;      
 
         SlotFiller(String slotType, String relation, String word) {
             this.slotType = slotType;
@@ -285,24 +248,18 @@ public class Step1_ExtractTriples {
         }
     }
 
-    // ==================== COMBINER & REDUCER ====================
+    // ==================== REDUCER ====================
 
-    /**
-     * Sum counts for identical triples
-     */
     public static class SumReducer extends Reducer<Text, LongWritable, Text, LongWritable> {
-
         private LongWritable result = new LongWritable();
 
         @Override
         protected void reduce(Text key, Iterable<LongWritable> values, Context context)
                 throws IOException, InterruptedException {
-            
             long sum = 0;
             for (LongWritable val : values) {
                 sum += val.get();
             }
-            
             result.set(sum);
             context.write(key, result);
         }
@@ -310,12 +267,8 @@ public class Step1_ExtractTriples {
 
     // ==================== JOB CONFIGURATION ====================
 
-    /**
-     * Create and configure the Step 1 job
-     */
     public static Job createJob(Configuration conf, String input, String output) throws Exception {
         Job job = Job.getInstance(conf, "DIRT Step 1 - Extract Triples");
-
         job.setJarByClass(Step1_ExtractTriples.class);
         
         job.setMapperClass(TripleMapper.class);
@@ -328,7 +281,6 @@ public class Step1_ExtractTriples {
         job.setInputFormatClass(TextInputFormat.class);
         job.setOutputFormatClass(TextOutputFormat.class);
 
-        // Handle comma-separated input paths
         for (String path : input.split(Constants.COMMA)) {
             FileInputFormat.addInputPath(job, new Path(path.trim()));
         }
